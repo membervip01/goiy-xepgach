@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;padding:8px;background:#062a5a;color:#fff;font-family:sans-serif;text-align:center}
+button,.btn{display:inline-block;margin:4px;padding:10px;border:0;border-radius:8px;background:#1fa971;color:#fff;font-size:15px}
+.grid{display:grid;gap:2px;margin:6px auto;grid-template-columns:repeat(8,1fr)}
+.grid div{aspect-ratio:1;background:#0b453f;border-radius:3px}
+.grid div.on{background:#29b6f6}
+.grid div.new{background:#ffc107}
+#board{width:92vw;max-width:400px}
+#pieces{display:flex;justify-content:space-between}
+#pieces .grid{width:31vw;max-width:130px;grid-template-columns:repeat(5,1fr)}
+.step{display:inline-block;margin:4px}
+.step .grid{width:44vw;max-width:200px}
+</style></head><body>
+<label class="btn">📷 Nạp ảnh chụp game<input type="file" id="file" accept="image/*" hidden></label>
+<button onclick="newGame()">Ván mới</button>
+<div id="board" class="grid"></div>
+<p>3 viên đang chờ: trái, giữa, phải (chạm để sửa)</p>
+<div id="pieces"></div>
+<button onclick="hint()">💡 GỢI Ý CHỖ ĐẶT</button><br>
+<button id="bomb" onclick="helper('bomb')"></button>
+<button id="one" onclick="helper('one')"></button>
+<button id="del" onclick="helper('del')"></button>
+<div id="out"></div>
+<script>
+const N=8, NAMES=['trái','giữa','phải'];
+const $=id=>document.getElementById(id);
+const fresh=()=>({b:Array(64).fill(0),p:[0,1,2].map(()=>Array(25).fill(0)),left:{bomb:2,one:2,del:2}});
+let S=JSON.parse(localStorage.getItem('s')||'null')||fresh();
+const LINES=[];
+for(let i=0;i<N;i++){
+  LINES.push([...Array(N)].map((_,j)=>i*N+j));
+  LINES.push([...Array(N)].map((_,j)=>j*N+i));
+}
+function el(tag,text,cls){const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e}
+function cells(g,list,marks=[],tap){
+  g.replaceChildren(...list.map((v,i)=>{
+    const d=el('div','',marks.includes(i)?'new':v?'on':'');
+    if(tap)d.onclick=()=>tap(i);
+    return d;
+  }));
+  return g;
+}
+function draw(){
+  localStorage.setItem('s',JSON.stringify(S));
+  cells($('board'),S.b,[],i=>{S.b[i]^=1;edit()});
+  $('pieces').replaceChildren(...S.p.map(p=>cells(el('div','','grid'),p,[],i=>{p[i]^=1;edit()})));
+  $('bomb').textContent=`💣 Bom (${S.left.bomb})`;
+  $('one').textContent=`➕ Gạch +1 (${S.left.one})`;
+  $('del').textContent=`🗑 Xóa gạch (${S.left.del})`;
+}
+function edit(){$('out').replaceChildren();draw()}
+function newGame(){S=fresh();edit()}
+function shape(p){
+  const c=[];
+  p.forEach((v,i)=>{if(v)c.push([Math.floor(i/5),i%5])});
+  const r0=Math.min(...c.map(x=>x[0])), c0=Math.min(...c.map(x=>x[1]));
+  return c.map(([r,k])=>[r-r0,k-c0]);
+}
+const active=()=>S.p.map((p,i)=>({i,s:shape(p)})).filter(x=>x.s.length);
+function clear(b){
+  const full=LINES.filter(l=>l.every(k=>b[k]));
+  full.forEach(l=>l.forEach(k=>b[k]=0));
+  return full.length;
+}
+function place(b,s,r,c){
+  const used=[];
+  for(const [dr,dc] of s){
+    const y=r+dr, x=c+dc;
+    if(y>=N||x>=N||b[y*N+x])return null;
+    used.push(y*N+x);
+  }
+  const n=b.slice();
+  used.forEach(k=>n[k]=1);
+  return {b:n,cells:used,lines:clear(n)};
+}
+function quality(b){
+  let q=0, room=0;
+  for(let i=0;i<64;i++){
+    const r=i>>3, c=i&7;
+    if(c<7&&b[i]!=b[i+1])q-=2;
+    if(r<7&&b[i]!=b[i+8])q-=2;
+    if(!b[i]){
+      q+=4;
+      if((r==0||b[i-8])&&(r==7||b[i+8])&&(c==0||b[i-1])&&(c==7||b[i+1]))q-=15;
+    }
+    if(r<6&&c<6&&[0,1,2,8,9,10,16,17,18].every(d=>!b[i+d]))room++;
+  }
+  return q+room*4+(room?40:0);
+}
+function solve(board,pieces,width){
+  let states=[{b:board,moves:[],bonus:0,total:quality(board)}];
+  for(let d=0;d<pieces.length;d++){
+    const next=new Map();
+    for(const st of states)for(const pc of pieces){
+      if(st.moves.some(m=>m.i==pc.i))continue;
+      for(let r=0;r<N;r++)for(let c=0;c<N;c++){
+        const m=place(st.b,pc.s,r,c);
+        if(!m)continue;
+        const bonus=st.bonus+15*m.lines*(m.lines+1);
+        const moves=[...st.moves,{i:pc.i,before:st.b,cells:m.cells}];
+        const total=bonus+quality(m.b);
+        const key=m.b.join('')+moves.map(x=>x.i).sort().join('');
+        if(!next.has(key)||next.get(key).total<total)next.set(key,{b:m.b,moves,bonus,total});
+      }
+    }
+    if(!next.size)break;
+    states=[...next.values()].sort((a,b)=>b.total-a.total).slice(0,width);
+  }
+  return states[0];
+}
+function say(t){$('out').append(el('p',t))}
+function button(t,fn){const b=el('button',t);b.onclick=fn;$('out').append(el('br'),b)}
+function show(title,board,marks){
+  const box=el('div','','step');
+  box.append(el('div',title),cells(el('div','','grid'),board,marks));
+  $('out').append(box);
+}
+function hint(){
+  $('out').replaceChildren();
+  const pcs=active();
+  if(!pcs.length)return say('Hãy nạp ảnh hoặc vẽ viên gạch.');
+  const res=solve(S.b,pcs,400);
+  res.moves.forEach((m,k)=>show(`Bước ${k+1}: viên ${NAMES[m.i]}`,m.before,m.cells));
+  if(res.moves.length<pcs.length)say('⚠️ Chưa tìm được cách đặt hết. Thử Bom, +1 hoặc Xóa gạch.');
+  else button('✅ Đã đặt xong',()=>{S.b=res.b;S.p.forEach(p=>p.fill(0));edit()});
+}
+function helper(type){
+  $('out').replaceChildren();
+  if(!S.left[type])return say('Đã hết lượt miễn phí.');
+  const pcs=active();
+  if(!pcs.length)return say('Chưa có viên nào đang chờ.');
+  let options=[];
+  if(type=='del')options=pcs.map(pc=>({b:S.b,rest:pcs.filter(x=>x!=pc),drop:pc.i}));
+  else for(let i=0;i<64;i++){
+    const b=S.b.slice();
+    let marks, lines=0;
+    if(type=='bomb'){
+      marks=[i,i-8,i+8,(i&7)?i-1:-1,(i&7)<7?i+1:-1].filter(k=>k>=0&&k<64);
+      if(!marks.some(k=>b[k]))continue;
+      marks.forEach(k=>b[k]=0);
+    }else{
+      if(b[i])continue;
+      b[i]=1;marks=[i];lines=clear(b);
+    }
+    options.push({b,rest:pcs,marks,lines});
+  }
+  let best;
+  for(const o of options){
+    const res=solve(o.b,o.rest,20);
+    const rank=(res.moves.length-o.rest.length)*1e6+res.total+30*(o.lines||0);
+    if(!best||rank>best.rank)best={...o,rank,ok:res.moves.length==o.rest.length};
+  }
+  if(!best)return say('Chưa có chỗ phù hợp.');
+  if(type=='del')say(`Nên bỏ viên ${NAMES[best.drop]}.`);
+  else show(type=='bomb'?'Thả bom vào giữa vùng vàng':'Đặt +1 vào ô vàng',S.b,best.marks);
+  say(best.ok?'Sau đó đặt được hết các viên.':'Dùng xong có thể vẫn chưa đặt được hết.');
+  button('Tôi đã dùng lượt này',()=>{
+    S.left[type]--;
+    if(type=='del')S.p[best.drop].fill(0);else S.b=best.b;
+    edit();hint();
+  });
+}
+$('file').onchange=async e=>{
+  const f=e.target.files[0];
+  if(!f)return;
+  const img=await createImageBitmap(f);
+  const cv=el('canvas');
+  cv.width=870;cv.height=Math.round(img.height*870/img.width);
+  const ctx=cv.getContext('2d');
+  ctx.drawImage(img,0,0,cv.width,cv.height);
+  const px=ctx.getImageData(0,0,cv.width,cv.height).data;
+  const lit=(x,y)=>{const k=(Math.round(y)*870+Math.round(x))*4;return Math.max(px[k],px[k+1],px[k+2])>140};
+  for(let i=0;i<64;i++)S.b[i]=lit(86+99.8*(i&7),527+100*(i>>3))?1:0;
+  [[40,300],[300,570],[570,830]].forEach(([from,to],t)=>{
+    let x1=999,x2=0,y1=9999,y2=0;
+    for(let y=1315;y<1510;y+=2)for(let x=from;x<to;x+=2)
+      if(lit(x,y)){x1=Math.min(x1,x);x2=Math.max(x2,x);y1=Math.min(y1,y);y2=Math.max(y2,y)}
+    S.p[t].fill(0);
+    if(x2-x1<20)return;
+    const w=x2-x1+2,h=y2-y1+2;
+    const cols=Math.min(5,Math.round(w/46)),rows=Math.min(5,Math.round(h/46));
+    for(let r=0;r<rows;r++)for(let c=0;c<cols;c++)
+      if(lit(x1+(c+.5)*w/cols,y1+(r+.5)*h/rows))S.p[t][r*5+c]=1;
+  });
+  e.target.value='';
+  edit();
+};
+draw();
+</script></body></html>
